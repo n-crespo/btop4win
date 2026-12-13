@@ -1871,9 +1871,15 @@ namespace Proc {
 		for (auto& r : proc_vec) {
 			r.entry.get().tree_index = (collapsed or r.entry.get().filtered ? index_max : c_index++);
 			if (not r.children.empty()) {
-				tree_sort(r.children, sorting, reverse, c_index, (collapsed or r.entry.get().collapsed or r.entry.get().tree_index == index_max));
+				tree_sort(r.children, sorting, reverse, c_index, index_max, (collapsed or r.entry.get().collapsed or r.entry.get().tree_index == index_max));
 			}
 		}
+	}
+
+	//* Replace the trailing 8-byte tree symbol (" ├─ ") of a prefix; prefixes of never-drawn processes can be empty
+	inline void replace_tree_symbol(string& prefix, const string& symbol) {
+		if (prefix.size() >= 8) prefix.replace(prefix.size() - 8, 8, symbol);
+		else prefix = symbol;
 	}
 
 	//* Generate process tree list
@@ -1954,7 +1960,7 @@ namespace Proc {
 
 		//? Add tree terminator symbol if it's the last child in a sub-tree
 		if (children > 0 and not out_procs.back().children.back().entry.get().prefix.ends_with("]─"))
-			out_procs.back().children.back().entry.get().prefix.replace(out_procs.back().children.back().entry.get().prefix.size() - 8, 8, " └─ ");
+			replace_tree_symbol(out_procs.back().children.back().entry.get().prefix, " └─ ");
 
 		//? Add collapse/expand symbols if process have any children
 		out_procs.at(cur_pos).entry.get().prefix = " │ "s * cur_depth + (children > 0 ? (cur_proc.collapsed ? "[+]─" : "[-]─") : " ├─ ");
@@ -2384,8 +2390,33 @@ namespace Proc {
 			vector<tree_proc> tree_procs;
 			tree_procs.reserve(out_vec.size());
 
+			std::unordered_map<size_t, proc_info*> by_pid;
+			by_pid.reserve(out_vec.size());
+			for (auto& p : out_vec) by_pid[p.pid] = &p;
+
 			for (auto& p : out_vec) {
-				if (not v_contains(found, p.ppid)) p.ppid = 0;
+				if (p.ppid == p.pid or not by_pid.contains(p.ppid)) p.ppid = 0;
+			}
+
+			//? Windows reuses PIDs, so a dead parent's pid can be taken by one of its own descendants, creating a
+			//? parent loop (e.g. wininit -> SecurityHealthService -> services -> wininit). Nothing in a loop is
+			//? reachable from a root, so the loop and everything below it would never be placed in the tree.
+			//? Break each loop at its oldest member, whose real parent must be the one that exited.
+			for (auto& p : out_vec) {
+				vector<proc_info*> chain;
+				proc_info* cur = &p;
+				while (cur->ppid != 0 and chain.size() <= out_vec.size()) {
+					chain.push_back(cur);
+					cur = by_pid.at(cur->ppid);
+					if (auto loop_start = rng::find(chain, cur); loop_start != chain.end()) {
+						auto oldest = *rng::min_element(loop_start, chain.end(), [](const proc_info* a, const proc_info* b) {
+							if ((a->cpu_s == 0) != (b->cpu_s == 0)) return b->cpu_s == 0;
+							return a->cpu_s != b->cpu_s ? a->cpu_s < b->cpu_s : a->pid < b->pid;
+						});
+						oldest->ppid = 0;
+						break;
+					}
+				}
 			}
 
 			//? Stable sort to retain selected sorting among processes with the same parent
@@ -2401,12 +2432,12 @@ namespace Proc {
 			tree_sort(tree_procs, sorting, reverse, index, out_vec.size());
 
 			//? Add tree begin symbol to first item if childless
-			if (tree_procs.front().children.empty())
-				tree_procs.front().entry.get().prefix.replace(tree_procs.front().entry.get().prefix.size() - 8, 8, " ┌─ ");
+			if (not tree_procs.empty() and tree_procs.front().children.empty())
+				replace_tree_symbol(tree_procs.front().entry.get().prefix, " ┌─ ");
 			
 			//? Add tree terminator symbol to last item if childless
-			if (tree_procs.back().children.empty())
-				tree_procs.back().entry.get().prefix.replace(tree_procs.back().entry.get().prefix.size() - 8, 8, " └─ ");
+			if (not tree_procs.empty() and tree_procs.back().children.empty())
+				replace_tree_symbol(tree_procs.back().entry.get().prefix, " └─ ");
 
 			//? Final sort based on tree index
 			rng::sort(out_vec, rng::less{}, & proc_info::tree_index);
