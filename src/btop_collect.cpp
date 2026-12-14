@@ -1871,7 +1871,7 @@ namespace Proc {
 		for (auto& r : proc_vec) {
 			r.entry.get().tree_index = (collapsed or r.entry.get().filtered ? index_max : c_index++);
 			if (not r.children.empty()) {
-				tree_sort(r.children, sorting, reverse, c_index, index_max, (collapsed or r.entry.get().collapsed or r.entry.get().tree_index == index_max));
+				tree_sort(r.children, sorting, reverse, c_index, index_max, (collapsed or r.entry.get().collapsed));
 			}
 		}
 	}
